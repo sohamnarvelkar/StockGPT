@@ -326,24 +326,41 @@ export const analyzeStock = async (query: string): Promise<StockGPTResponse> => 
   `;
 
   const runWithModel = async (model: string): Promise<StockGPTResponse> => {
-    const config: any = {
+    const baseConfig: any = {
       systemInstruction: systemPrompt,
-      tools: [{ googleSearch: {} }],
     };
 
     // Only set thinking budget for models that support it
     if (model.includes('2.5') || model.includes('thinking')) {
-      config.thinkingConfig = { thinkingBudget: 2048 };
+      baseConfig.thinkingConfig = { thinkingBudget: 2048 };
     }
 
-    const response: GenerateContentResponse = await withTimeout(
-      ai.models.generateContent({
-        model,
-        contents: query,
-        config,
-      }),
-      REQUEST_TIMEOUT_MS
-    );
+    let response: GenerateContentResponse;
+    try {
+      response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: query,
+          config: { ...baseConfig, tools: [{ googleSearch: {} }] },
+        }),
+        REQUEST_TIMEOUT_MS
+      );
+    } catch (err) {
+      // Google Search grounding has a separate/stricter quota on free-tier keys;
+      // fall back to standard model generation when grounding hits quota/rate limit.
+      if (!isQuotaOrRateLimitError(err)) {
+        throw err;
+      }
+      console.warn(`Google Search grounding quota exceeded on ${model}; retrying without grounding.`);
+      response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: query,
+          config: { ...baseConfig, responseMimeType: 'application/json' },
+        }),
+        REQUEST_TIMEOUT_MS
+      );
+    }
 
     const candidate = response.candidates?.[0];
     if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
